@@ -1,0 +1,741 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Model Validation — GT vs Prediction</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:'Segoe UI',system-ui,sans-serif;background:#0d1117;color:#c9d1d9;height:100vh;display:flex;flex-direction:column;overflow:hidden}
+#header{background:#161b22;padding:8px 14px;display:flex;align-items:center;gap:8px;border-bottom:1px solid #30363d;flex-wrap:wrap;min-height:44px}
+#header h1{font-size:15px;color:#58a6ff;white-space:nowrap;margin-right:4px}
+#header select,#header button{padding:4px 10px;border-radius:4px;border:1px solid #30363d;background:#21262d;color:#c9d1d9;font-size:11px;cursor:pointer}
+#header select:hover,#header button:hover{border-color:#58a6ff}
+#header button.active{background:#1f6feb;border-color:#1f6feb;color:#fff}
+#header .sep{color:#30363d;margin:0 2px;font-size:14px}
+#header .badge{font-size:10px;padding:2px 6px;border-radius:8px;background:#21262d;color:#8b949e;border:1px solid #30363d}
+#header .badge.good{background:#0d3320;color:#7ee787;border-color:#1a5c38}
+#header .badge.warn{background:#33200d;color:#d29922;border-color:#5c3a1a}
+#header .badge.bad{background:#330d1a;color:#f85149;border-color:#5c1a2c}
+#main{display:flex;flex:1;overflow:hidden}
+#sidebar{width:260px;background:#161b22;padding:10px;overflow-y:auto;border-right:1px solid #30363d;font-size:11px;flex-shrink:0}
+#sidebar h3{color:#58a6ff;margin:6px 0 4px;font-size:12px}
+#sidebar .sort-row{display:flex;gap:4px;margin-bottom:4px}
+#sidebar .sort-row button{flex:1;padding:3px 4px;font-size:10px;border-radius:3px;border:1px solid #30363d;background:#21262d;color:#8b949e;cursor:pointer}
+#sidebar .sort-row button.active{background:#1f6feb;color:#fff;border-color:#1f6feb}
+#graph-list{max-height:calc(100vh - 320px);overflow-y:auto;margin-top:4px}
+.graph-item{padding:4px 6px;cursor:pointer;border-radius:3px;margin:1px 0;font-size:10px;display:flex;justify-content:space-between;align-items:center;border:1px solid transparent}
+.graph-item:hover{background:#21262d;border-color:#30363d}
+.graph-item.sel{background:#1f6feb;border-color:#58a6ff}
+.graph-item .gid{color:#8b949e;width:28px}
+.graph-item .gmet{text-align:right;font-size:9px}
+.graph-item .gmet .dice{font-weight:bold}
+.graph-item .gmet .dice.good{color:#7ee787}
+.graph-item .gmet .dice.mid{color:#d29922}
+.graph-item .gmet .dice.low{color:#f85149}
+#canvas-area{flex:1;position:relative;background:#000;overflow:hidden;display:flex}
+#canvas-area.split{flex-direction:row}
+#canvas-area.split .pane{flex:1;position:relative;overflow:hidden;border-right:1px solid #21262d}
+#canvas-area.split .pane:last-child{border-right:none}
+.pane-label{position:absolute;top:6px;left:10px;font-size:11px;padding:3px 8px;border-radius:3px;z-index:5;pointer-events:none}
+.pane-label.gt{background:rgba(56,139,253,0.3);color:#58a6ff}
+.pane-label.pred{background:rgba(63,185,80,0.3);color:#7ee787}
+.pane-label.diff{background:rgba(210,153,34,0.3);color:#d29922}
+canvas{display:block}
+#info-overlay{position:absolute;bottom:6px;right:10px;font-size:10px;color:#484f58;background:rgba(0,0,0,0.7);padding:3px 6px;border-radius:3px;pointer-events:none;z-index:5}
+#hover-tip{position:absolute;background:rgba(0,0,0,0.94);padding:6px 10px;border-radius:5px;font-size:10px;pointer-events:none;display:none;color:#ddd;border:1px solid #444;line-height:1.7;z-index:99;white-space:nowrap}
+#legend-box{position:absolute;right:10px;top:50%;transform:translateY(-50%);display:flex;align-items:center;gap:5px;z-index:4;pointer-events:none}
+#legend-bar{width:16px;height:200px;border-radius:8px;border:1px solid #555;overflow:hidden}
+#legend-bar canvas{width:100%;height:100%}
+#legend-labels{display:flex;flex-direction:column;justify-content:space-between;height:200px;font-size:9px;color:#999}
+#loading-overlay{position:absolute;inset:0;background:rgba(0,0,0,0.7);display:flex;align-items:center;justify-content:center;z-index:10}
+#loading-overlay .msg{color:#58a6ff;font-size:16px}
+#metrics-bar{position:absolute;bottom:6px;left:10px;display:flex;gap:8px;z-index:5;font-size:10px;pointer-events:none}
+#metrics-bar .m-item{background:rgba(0,0,0,0.75);padding:3px 7px;border-radius:4px;display:flex;gap:4px;align-items:center}
+#metrics-bar .m-item .ml{color:#8b949e}
+#metrics-bar .m-item .mv{font-weight:bold}
+#metrics-bar .m-item .mv.good{color:#7ee787}
+#metrics-bar .m-item .mv.mid{color:#d29922}
+#metrics-bar .m-item .mv.bad{color:#f85149}
+</style>
+</head>
+<body>
+
+<!-- ===== Header ===== -->
+<div id="header">
+  <h1>🧪 Model Validation</h1>
+  <span style="font-size:10px;color:#484f58">|</span>
+  <select id="model-sel" onchange="switchModel()">
+    <option value="">-- 选择模型 --</option>
+  </select>
+  <span id="model-status" class="badge">未加载</span>
+  <span style="font-size:10px;color:#484f58">|</span>
+  <span style="font-size:10px;color:#8b949e">内容:</span>
+  <button id="btn-sing" class="active" onclick="setContent('sing')">奇异点</button>
+  <button id="btn-m1" onclick="setContent('m1')">M1-PSL</button>
+  <button id="btn-m2" onclick="setContent('m2')">M2-PSL</button>
+  <button id="btn-stress" onclick="setContent('stress')">应力方向</button>
+  <span style="font-size:10px;color:#484f58">|</span>
+  <span style="font-size:10px;color:#8b949e">对比:</span>
+  <button id="btn-compare" class="active" onclick="setCompare('compare')">GT+Pred 并排</button>
+  <button id="btn-gt" onclick="setCompare('gt')">仅 Ground Truth</button>
+  <button id="btn-pred" onclick="setCompare('pred')">仅 Prediction</button>
+  <button id="btn-diff" onclick="setCompare('diff')">误差热图</button>
+  <span style="font-size:10px;color:#484f58">|</span>
+  <span style="font-size:9px;color:#8b949e">滚轮缩放 · 拖拽平移 · 悬停查看</span>
+</div>
+
+<!-- ===== Main ===== -->
+<div id="main">
+  <!-- Sidebar -->
+  <div id="sidebar">
+    <h3>📊 全局指标</h3>
+    <div id="global-stats" style="font-size:10px;color:#8b949e">加载模型后显示</div>
+    <h3 style="margin-top:10px">📋 图列表</h3>
+    <div class="sort-row">
+      <button id="sort-dice" class="active" onclick="setSort('sing_dice')">Dice↓</button>
+      <button id="sort-auc" onclick="setSort('sing_auc')">AUC↓</button>
+      <button id="sort-mae" onclick="setSort('sing_mae')">MAE↑</button>
+      <button id="sort-idx" onclick="setSort('idx')">序号</button>
+    </div>
+    <div id="graph-list"></div>
+  </div>
+
+  <!-- Canvas Area -->
+  <div id="canvas-area" class="split">
+    <!-- GT Pane -->
+    <div class="pane" id="pane-gt">
+      <div class="pane-label gt">Ground Truth</div>
+      <canvas id="c-gt"></canvas>
+      <div id="hover-tip-gt" class="hover-tip-el" style="position:absolute;background:rgba(0,0,0,0.94);padding:6px 10px;border-radius:5px;font-size:10px;pointer-events:none;display:none;color:#ddd;border:1px solid #444;line-height:1.7;z-index:99"></div>
+    </div>
+    <!-- Pred Pane -->
+    <div class="pane" id="pane-pred">
+      <div class="pane-label pred">Prediction</div>
+      <canvas id="c-pred"></canvas>
+      <div id="hover-tip-pred" class="hover-tip-el" style="position:absolute;background:rgba(0,0,0,0.94);padding:6px 10px;border-radius:5px;font-size:10px;pointer-events:none;display:none;color:#ddd;border:1px solid #444;line-height:1.7;z-index:99"></div>
+    </div>
+  </div>
+
+  <!-- Legend -->
+  <div id="legend-box">
+    <div id="legend-labels"><span>1.0</span><span>0.5</span><span>0.0</span></div>
+    <div id="legend-bar"><canvas id="legend-canvas"></canvas></div>
+  </div>
+
+  <!-- Metrics bar -->
+  <div id="metrics-bar"></div>
+
+  <!-- Info -->
+  <div id="info-overlay"></div>
+  <div id="loading-overlay" style="display:none"><div class="msg"></div></div>
+</div>
+
+<script>
+// ==================== 全局状态 ====================
+let MODEL_KEY = null;
+let GRAPHS = [];           // graph list from /api/graphs
+let currentGraph = null;   // full data from /api/graph/<idx>
+let currentIdx = 0;
+let sortMode = 'sing_dice';
+let contentMode = 'sing';  // sing | m1 | m2 | stress
+let compareMode = 'compare'; // compare | gt | pred | diff
+
+// 相机状态 (per-pane)
+let viewGT = { ox:0, oy:0, scale:600 };
+let viewPred = { ox:0, oy:0, scale:600 };
+let activePane = 'gt'; // for keyboard/mouse interaction
+let dragging = false, dsx = 0, dsy = 0, dragPane = 'gt';
+let hoverEdgesGT = [], hoverEdgesPred = [];
+
+// Canvas refs
+const cGT = document.getElementById('c-gt');
+const cPred = document.getElementById('c-pred');
+const ctxGT = cGT.getContext('2d');
+const ctxPred = cPred.getContext('2d');
+const area = document.getElementById('canvas-area');
+
+// ==================== 初始化 ====================
+(async function init() {
+  resizeAll();
+  drawLoading('Loading server...');
+
+  // 加载模型列表
+  try {
+    const r = await fetch('/api/models');
+    const data = await r.json();
+    renderModelSelector(data.models, data.current_model);
+
+    if (data.current_model) {
+      MODEL_KEY = data.current_model;
+      updateModelStatus(true);
+      await loadGraphList();
+    }
+  } catch(e) {
+    console.error('Init error:', e);
+    drawLoading('Server not available — start validate_model.py');
+  }
+
+  drawLegendBar();
+})();
+
+function renderModelSelector(models, current) {
+  const sel = document.getElementById('model-sel');
+  sel.innerHTML = '<option value="">-- 选择模型 --</option>';
+  models.forEach(m => {
+    sel.innerHTML += `<option value="${m.key}" ${m.key === current ? 'selected' : ''}>${m.name}</option>`;
+  });
+}
+
+// ==================== 模型切换 ====================
+async function switchModel() {
+  const key = document.getElementById('model-sel').value;
+  if (!key) return;
+  showLoading(`Loading model: ${key}...`);
+  try {
+    const r = await fetch(`/api/load_model/${key}`);
+    const data = await r.json();
+    if (data.ok) {
+      MODEL_KEY = key;
+      updateModelStatus(true);
+      updateGlobalMetrics(data.global_metrics);
+      await loadGraphList();
+    } else {
+      alert('Load failed: ' + data.error);
+    }
+  } catch(e) {
+    alert('Load failed: ' + e.message);
+  }
+  hideLoading();
+}
+
+function updateModelStatus(loaded) {
+  const s = document.getElementById('model-status');
+  s.textContent = loaded ? '✅ 已加载' : '⚠️ 未加载';
+  s.className = loaded ? 'badge good' : 'badge warn';
+}
+
+// ==================== 图列表 ====================
+async function loadGraphList() {
+  try {
+    const r = await fetch('/api/graphs');
+    const data = await r.json();
+    GRAPHS = data.graphs;
+    sortAndRenderList();
+    if (GRAPHS.length > 0) {
+      currentIdx = GRAPHS[0].idx;
+      selectGraph(currentIdx);
+    }
+  } catch(e) {
+    console.error('loadGraphList error:', e);
+  }
+}
+
+function sortAndRenderList() {
+  GRAPHS.sort((a, b) => {
+    const am = a.metrics || {}, bm = b.metrics || {};
+    switch (sortMode) {
+      case 'sing_dice': return (bm.sing_dice || 0) - (am.sing_dice || 0);
+      case 'sing_auc': return (bm.sing_auc || 0) - (am.sing_auc || 0);
+      case 'sing_mae': return (am.sing_mae || 0) - (bm.sing_mae || 0);
+      case 'idx': return a.idx - b.idx;
+      default: return 0;
+    }
+  });
+  renderGraphList();
+}
+
+function setSort(mode) {
+  sortMode = mode;
+  document.querySelectorAll('#sidebar .sort-row button').forEach(b => b.classList.remove('active'));
+  document.getElementById('sort-' + mode)?.classList.add('active');
+  sortAndRenderList();
+}
+
+function renderGraphList() {
+  const sel = currentGraph ? currentGraph.idx : null;
+  const html = GRAPHS.map(g => {
+    const cls = g.idx === sel ? ' sel' : '';
+    const m = g.metrics || {};
+    const sd = m.sing_dice || 0;
+    const dc = sd > 0.1 ? 'good' : sd > 0.01 ? 'mid' : 'low';
+    return `<div class="graph-item${cls}" onclick="selectGraph(${g.idx})">
+      <span class="gid">#${g.idx}</span>
+      <span class="gmet">
+        <span class="dice ${dc}">D:${sd.toFixed(3)}</span>
+        A:${(m.sing_auc||0).toFixed(2)}
+      </span></div>`;
+  }).join('');
+  document.getElementById('graph-list').innerHTML = html;
+}
+
+async function selectGraph(idx) {
+  currentIdx = idx;
+  showLoading(`Loading graph ${idx}...`);
+  try {
+    const r = await fetch(`/api/graph/${idx}`);
+    currentGraph = await r.json();
+    resetBothViews();
+    renderGraphList();
+    updateInfoOverlay();
+    updateMetricsBar();
+    draw();
+  } catch(e) {
+    console.error('selectGraph error:', e);
+  }
+  hideLoading();
+}
+
+// ==================== 视图模式切换 ====================
+function setContent(mode) {
+  contentMode = mode;
+  document.querySelectorAll('#header button[id^="btn-"]').forEach(b => b.classList.remove('active'));
+  document.getElementById('btn-' + mode)?.classList.add('active');
+
+  // 控制色标显示
+  const showLegend = ['sing','m1','m2'].includes(mode);
+  document.getElementById('legend-box').style.display = showLegend ? 'flex' : 'none';
+
+  // 控制 pane 标签
+  updatePaneLabels();
+  draw();
+}
+
+function setCompare(mode) {
+  compareMode = mode;
+  document.querySelectorAll('#header button[id^="btn-compare"],#header button[id^="btn-gt"],#header button[id^="btn-pred"],#header button[id^="btn-diff"]').forEach(b => b.classList.remove('active'));
+  const map = {compare:'btn-compare', gt:'btn-gt', pred:'btn-pred', diff:'btn-diff'};
+  document.getElementById(map[mode])?.classList.add('active');
+
+  updatePaneLayout();
+  draw();
+}
+
+function updatePaneLayout() {
+  const gtPane = document.getElementById('pane-gt');
+  const predPane = document.getElementById('pane-pred');
+
+  switch (compareMode) {
+    case 'compare':
+      area.classList.add('split');
+      gtPane.style.display = ''; predPane.style.display = '';
+      document.querySelector('#pane-gt .pane-label').textContent = 'Ground Truth';
+      document.querySelector('#pane-pred .pane-label').textContent = 'Prediction';
+      document.querySelector('#pane-gt .pane-label').className = 'pane-label gt';
+      document.querySelector('#pane-pred .pane-label').className = 'pane-label pred';
+      break;
+    case 'gt':
+      area.classList.remove('split');
+      gtPane.style.display = ''; predPane.style.display = 'none';
+      document.querySelector('#pane-gt .pane-label').textContent = 'Ground Truth';
+      document.querySelector('#pane-gt .pane-label').className = 'pane-label gt';
+      break;
+    case 'pred':
+      area.classList.remove('split');
+      gtPane.style.display = 'none'; predPane.style.display = '';
+      document.querySelector('#pane-pred .pane-label').textContent = 'Prediction';
+      document.querySelector('#pane-pred .pane-label').className = 'pane-label pred';
+      break;
+    case 'diff':
+      area.classList.remove('split');
+      gtPane.style.display = ''; predPane.style.display = 'none';
+      document.querySelector('#pane-gt .pane-label').textContent = 'Error (Pred − GT)';
+      document.querySelector('#pane-gt .pane-label').className = 'pane-label diff';
+      break;
+  }
+}
+
+function updatePaneLabels() {
+  document.querySelector('#pane-gt .pane-label').textContent = compareMode === 'diff' ? 'Error (Pred − GT)' : 'Ground Truth';
+  document.querySelector('#pane-pred .pane-label').textContent = 'Prediction';
+}
+
+// ==================== 绘制主入口 ====================
+function draw() {
+  if (!currentGraph) return;
+  resizeAll();
+
+  const showPredPane = ['compare','pred'].includes(compareMode);
+  const showGTPane = ['compare','gt','diff'].includes(compareMode);
+
+  if (showGTPane) {
+    resizeCanvas(cGT, 'pane-gt');
+    drawOnCanvas(ctxGT, cGT.width, cGT.height, viewGT, 'gt', compareMode === 'diff');
+  }
+  if (showPredPane) {
+    resizeCanvas(cPred, 'pane-pred');
+    drawOnCanvas(ctxPred, cPred.width, cPred.height, viewPred, 'pred', false);
+  }
+}
+
+function drawOnCanvas(ctx, cw, ch, view, dataSource, isDiff) {
+  ctx.clearRect(0, 0, cw, ch);
+  if (dataSource === 'gt') hoverEdgesGT = [];
+  else hoverEdgesPred = [];
+
+  const ns = currentGraph.nodes;
+  const es = currentGraph.edges;
+  const dsrc = dataSource === 'pred' ? 'pred' : 'gt';
+
+  switch (contentMode) {
+    case 'sing': drawNodeProb(ctx, cw, ch, view, ns, es, dsrc, isDiff); break;
+    case 'm1': drawEdgeProb(ctx, cw, ch, view, ns, es, 'm1', dsrc, isDiff); break;
+    case 'm2': drawEdgeProb(ctx, cw, ch, view, ns, es, 'm2', dsrc, isDiff); break;
+    case 'stress': drawStress(ctx, cw, ch, view, ns, es, dsrc); break;
+  }
+}
+
+// ==================== 节点概率（奇异点） ====================
+function drawNodeProb(ctx, cw, ch, view, ns, es, dsrc, isDiff) {
+  // 灰底网格
+  drawMeshBg(ctx, cw, ch, view, ns, es);
+
+  // 节点色块
+  for (let i = 0; i < ns.length; i++) {
+    const [px, py] = toScreen(view, ns[i].x, ns[i].y, cw, ch);
+    if (px < -2 || px > cw+2 || py < -2 || py > ch+2) continue;
+
+    const gt = ns[i].sing_gt || 0;
+    const pd = currentGraph.pred_nodes ? (currentGraph.pred_nodes[i] || 0) : 0;
+    let val;
+    if (isDiff) {
+      val = (pd - gt + 1) / 2; // map [-1,1] → [0,1]
+    } else {
+      val = dsrc === 'pred' ? pd : gt;
+    }
+
+    ctx.fillStyle = isDiff ? diffColor(pd, gt) : probToColor(val);
+    ctx.fillRect(px - 1.5, py - 1.5, 3, 3);
+  }
+}
+
+function diffColor(pred, gt) {
+  const d = pred - gt; // [-1, 1]
+  // Blue: pred < gt (underestimate), Red: pred > gt (overestimate), White: match
+  const t = Math.max(-1, Math.min(1, d));
+  let r, g, b, a = Math.abs(t);
+  if (t > 0) { r = 255; g = Math.floor(100 * (1 - a)); b = Math.floor(100 * (1 - a)); }
+  else if (t < 0) { b = 255; g = Math.floor(100 * (1 - a)); r = Math.floor(100 * (1 - a)); }
+  else { r = 150; g = 150; b = 150; }
+  a = 0.5 + a * 0.5;
+  return `rgba(${r},${g},${b},${a})`;
+}
+
+// ==================== 边概率（M1/M2 PSL） ====================
+function drawEdgeProb(ctx, cw, ch, view, ns, es, channel, dsrc, isDiff) {
+  drawMeshBg(ctx, cw, ch, view, ns, es, 0.04, 0.15);
+
+  const hoverList = dsrc === 'gt' ? 'hoverEdgesGT' : 'hoverEdgesPred';
+
+  for (const e of es) {
+    const [sx, sy] = toScreen(view, ns[e.start_id].x, ns[e.start_id].y, cw, ch);
+    const [ex, ey] = toScreen(view, ns[e.end_id].x, ns[e.end_id].y, cw, ch);
+
+    let val;
+    if (isDiff) {
+      const gt = e[channel + '_gt'] || 0;
+      const pdKey = channel === 'm1' ? 0 : 1;
+      const pd = currentGraph.pred_edges ? currentGraph.pred_edges[channel][e.edge_id] : 0;
+      val = (pd - gt + 1) / 2;
+    } else if (dsrc === 'pred') {
+      val = currentGraph.pred_edges ? currentGraph.pred_edges[channel][e.edge_id] : 0;
+    } else {
+      val = e[channel + '_gt'] || 0;
+    }
+
+    if (!isDiff && val < 0.005) continue;
+
+    const t = Math.min(val, 1);
+    ctx.strokeStyle = isDiff ? diffColor(
+      dsrc === 'pred' ? (currentGraph.pred_edges?.[channel]?.[e.edge_id] || 0) : val,
+      e[channel + '_gt'] || 0
+    ) : probToColor(t);
+    ctx.lineWidth = 0.4 + 3.5 * t;
+    ctx.globalAlpha = isDiff ? 0.8 : 0.3 + 0.7 * t;
+    ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(ex, ey); ctx.stroke();
+
+    if (val > 0.05 && !isDiff) {
+      const arr = dsrc === 'gt' ? hoverEdgesGT : hoverEdgesPred;
+      arr.push({sx, sy, ex, ey, data: e, channel});
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
+// ==================== 应力方向 ====================
+function drawStress(ctx, cw, ch, view, ns, es, dsrc) {
+  drawMeshBg(ctx, cw, ch, view, ns, es);
+
+  const step = Math.max(1, Math.floor(ns.length / 500));
+  const len = view.scale * 0.012;
+
+  for (let i = 0; i < ns.length; i += step) {
+    const n = ns[i];
+    const [px, py] = toScreen(view, n.x, n.y, cw, ch);
+    if (px < -20 || px > cw+20 || py < -20 || py > ch+20) continue;
+
+    if (Math.abs(n.m1_vx) > 1e-6 || Math.abs(n.m1_vy) > 1e-6) {
+      ctx.strokeStyle = '#ff5555'; ctx.lineWidth = 1.0;
+      ctx.beginPath();
+      ctx.moveTo(px, py);
+      ctx.lineTo(px + n.m1_vx * len, py - n.m1_vy * len);
+      ctx.stroke();
+    }
+    if (Math.abs(n.m2_vx) > 1e-6 || Math.abs(n.m2_vy) > 1e-6) {
+      ctx.strokeStyle = '#5588ff'; ctx.lineWidth = 1.0;
+      ctx.beginPath();
+      ctx.moveTo(px, py);
+      ctx.lineTo(px + n.m2_vx * len, py - n.m2_vy * len);
+      ctx.stroke();
+    }
+  }
+}
+
+// ==================== 网格背景 ====================
+function drawMeshBg(ctx, cw, ch, view, ns, es, alpha, lw) {
+  alpha = alpha || 0.06; lw = lw || 0.2;
+  ctx.strokeStyle = `rgba(40,45,50,${alpha})`; ctx.lineWidth = lw;
+  ctx.beginPath();
+  for (const e of es) {
+    const [sx, sy] = toScreen(view, ns[e.start_id].x, ns[e.start_id].y, cw, ch);
+    const [ex, ey] = toScreen(view, ns[e.end_id].x, ns[e.end_id].y, cw, ch);
+    ctx.moveTo(sx, sy); ctx.lineTo(ex, ey);
+  }
+  ctx.stroke();
+}
+
+// ==================== 颜色映射 ====================
+function probToColor(v) {
+  const t = Math.max(0, Math.min(1, v));
+  let r, g, b;
+  if (t < 0.2) { const s = t / 0.2; r = Math.floor(10 + 50 * s); g = Math.floor(20 + 120 * s); b = Math.floor(100 + 100 * s); }
+  else if (t < 0.4) { const s = (t - 0.2) / 0.2; r = Math.floor(60 + 100 * s); g = Math.floor(140 + 80 * s); b = Math.floor(200 - 80 * s); }
+  else if (t < 0.6) { const s = (t - 0.4) / 0.2; r = Math.floor(160 + 70 * s); g = Math.floor(220 - 20 * s); b = Math.floor(120 - 90 * s); }
+  else if (t < 0.8) { const s = (t - 0.6) / 0.2; r = Math.floor(230 + 25 * s); g = Math.floor(200 - 140 * s); b = Math.floor(30 - 20 * s); }
+  else { const s = (t - 0.8) / 0.2; r = 255; g = Math.floor(60 - 60 * s); b = Math.floor(10 - 10 * s); }
+  return `rgb(${r},${g},${b})`;
+}
+
+function drawLegendBar() {
+  const lc = document.getElementById('legend-canvas');
+  lc.width = 16; lc.height = 200;
+  const lctx = lc.getContext('2d');
+  for (let i = 0; i < 200; i++) {
+    lctx.fillStyle = probToColor(i / 200);
+    lctx.fillRect(0, 199 - i, 16, 1);
+  }
+}
+
+// ==================== 坐标工具 ====================
+function toScreen(view, x, y, cw, ch) {
+  return [view.ox + x * view.scale, view.oy + (1 - y) * view.scale];
+}
+
+function resetBothViews() {
+  const cwGT = cGT.width || area.clientWidth / 2;
+  const chGT = cGT.height || area.clientHeight;
+  const s = Math.min(cwGT, chGT) * 0.82;
+  viewGT = { ox: cwGT / 2 - s / 2, oy: chGT / 2 - s / 2, scale: s };
+  viewPred = { ox: cwGT / 2 - s / 2, oy: chGT / 2 - s / 2, scale: s };
+}
+
+// ==================== Canvas 尺寸 ====================
+function resizeAll() {
+  const w = area.clientWidth;
+  const h = area.clientHeight;
+  if (compareMode === 'compare') {
+    const pw = Math.floor(w / 2);
+    cGT.width = pw; cGT.height = h;
+    cPred.width = w - pw; cPred.height = h;
+  } else {
+    cGT.width = w; cGT.height = h;
+    cPred.width = w; cPred.height = h;
+  }
+}
+
+function resizeCanvas(c, paneId) {
+  const pane = document.getElementById(paneId);
+  if (!pane) return;
+  c.width = pane.clientWidth;
+  c.height = pane.clientHeight;
+}
+
+// ==================== 交互 ====================
+function getViewForPane(pane) { return pane === 'pred' ? viewPred : viewGT; }
+function getCtxForPane(pane) { return pane === 'pred' ? ctxPred : ctxGT; }
+function getHoverForPane(pane) { return pane === 'pred' ? hoverEdgesPred : hoverEdgesGT; }
+function getCanvasForPane(pane) { return pane === 'pred' ? cPred : cGT; }
+
+function getPaneFromEvent(e) {
+  const rectGT = cGT.getBoundingClientRect();
+  const x = e.clientX;
+  // Check if we're in split mode and which pane the event is on
+  if (compareMode === 'pred' || document.getElementById('pane-gt').style.display === 'none') return 'pred';
+  if (compareMode === 'gt' || compareMode === 'diff' || document.getElementById('pane-pred').style.display === 'none') return 'gt';
+  // Split mode
+  const rectPred = cPred.getBoundingClientRect();
+  if (x >= rectPred.left) return 'pred';
+  return 'gt';
+}
+
+[cGT, cPred].forEach(c => {
+  c.addEventListener('wheel', e => {
+    e.preventDefault();
+    const pane = getPaneFromEvent(e);
+    const view = getViewForPane(pane);
+    const cnv = getCanvasForPane(pane);
+    const rect = cnv.getBoundingClientRect();
+    const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+    const f = e.deltaY > 0 ? 0.9 : 1.1;
+    view.ox = mx - (mx - view.ox) * f;
+    view.oy = my - (my - view.oy) * f;
+    view.scale *= f;
+    view.scale = Math.max(30, Math.min(8000, view.scale));
+    draw();
+  }, {passive: false});
+
+  c.addEventListener('mousedown', e => {
+    dragging = true;
+    dragPane = getPaneFromEvent(e);
+    dsx = e.clientX; dsy = e.clientY;
+  });
+
+  c.addEventListener('mousemove', e => {
+    const pane = getPaneFromEvent(e);
+    const rect = getCanvasForPane(pane).getBoundingClientRect();
+    const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+
+    if (dragging) {
+      const view = getViewForPane(dragPane);
+      view.ox += e.clientX - dsx;
+      view.oy += e.clientY - dsy;
+      dsx = e.clientX; dsy = e.clientY;
+      draw();
+      return;
+    }
+
+    // Hover tooltip
+    const hoverEdges = getHoverForPane(pane);
+    let bestDist = 12, bestEdge = null;
+    for (const he of hoverEdges) {
+      const d = pointToSegDist(mx, my, he.sx, he.sy, he.ex, he.ey);
+      if (d < bestDist) { bestDist = d; bestEdge = he; }
+    }
+
+    const ttId = pane === 'pred' ? 'hover-tip-pred' : 'hover-tip-gt';
+    const tt = document.getElementById(ttId);
+    if (!tt) return;
+
+    if (bestEdge) {
+      const e = bestEdge.data;
+      const ch = bestEdge.channel || 'm1';
+      const gtVal = e[ch + '_gt'] || 0;
+      const predVal = currentGraph.pred_edges ? (currentGraph.pred_edges[ch]?.[e.edge_id] || 0) : null;
+      tt.innerHTML = `<b>Edge #${e.edge_id}</b> ${e.start_id}→${e.end_id}<br>
+        <span style="color:#58a6ff">GT:</span> ${gtVal.toFixed(6)}
+        ${predVal !== null ? `<br><span style="color:#7ee787">Pred:</span> ${predVal.toFixed(6)}` : ''}`;
+      tt.style.display = 'block';
+      const ttRect = tt.getBoundingClientRect();
+      tt.style.left = Math.min(mx + 18, window.innerWidth - ttRect.width - 20) + 'px';
+      tt.style.top = Math.max(5, my - 10) + 'px';
+    } else {
+      tt.style.display = 'none';
+    }
+  });
+
+  c.addEventListener('mouseup', () => { dragging = false; });
+  c.addEventListener('mouseleave', () => {
+    dragging = false;
+    document.querySelectorAll('.hover-tip-el').forEach(el => el.style.display = 'none');
+  });
+});
+
+function pointToSegDist(px, py, x1, y1, x2, y2) {
+  const dx = x2 - x1, dy = y2 - y1, len2 = dx * dx + dy * dy;
+  if (len2 < 1e-9) return Math.hypot(px - x1, py - y1);
+  let t = ((px - x1) * dx + (py - y1) * dy) / len2;
+  t = Math.max(0, Math.min(1, t));
+  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+}
+
+// ==================== UI 更新 ====================
+function updateGlobalMetrics(gm) {
+  if (!gm) return;
+  const sa = gm.sing_auc || {}, sd = gm.sing_dice || {};
+  const ea = gm.edge_auc || {}, ed = gm.edge_dice || {};
+
+  document.getElementById('global-stats').innerHTML = `
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:2px 8px;font-size:10px">
+      <div style="color:#8b949e">Sing AUC</div><div style="color:#7ee787;text-align:right">${sa.mean?.toFixed(4) || '-'}</div>
+      <div style="color:#8b949e">Sing Dice</div><div style="color:#7ee787;text-align:right">${sd.mean?.toFixed(4) || '-'}</div>
+      <div style="color:#8b949e">Edge AUC</div><div style="color:#7ee787;text-align:right">${ea.mean?.toFixed(4) || '-'}</div>
+      <div style="color:#8b949e">Edge Dice</div><div style="color:#7ee787;text-align:right">${ed.mean?.toFixed(4) || '-'}</div>
+    </div>
+    <div style="margin-top:4px;font-size:9px;color:#484f58">
+      Sing Dice range: ${sd.min?.toFixed(4)} ~ ${sd.max?.toFixed(4)}
+    </div>`;
+}
+
+function updateMetricsBar() {
+  if (!currentGraph || !currentGraph.metrics) {
+    document.getElementById('metrics-bar').innerHTML = '';
+    return;
+  }
+  const m = currentGraph.metrics;
+  const sd = m.sing_dice || 0;
+  const sdc = sd > 0.1 ? 'good' : sd > 0.01 ? 'mid' : 'bad';
+  document.getElementById('metrics-bar').innerHTML = `
+    <div class="m-item"><span class="ml">Sing AUC</span><span class="mv">${(m.sing_auc||0).toFixed(3)}</span></div>
+    <div class="m-item"><span class="ml">Sing Dice</span><span class="mv ${sdc}">${sd.toFixed(4)}</span></div>
+    <div class="m-item"><span class="ml">ED AUC</span><span class="mv">${(m.edge_auc||0).toFixed(3)}</span></div>
+    <div class="m-item"><span class="ml">ED Dice</span><span class="mv">${(m.edge_dice||0).toFixed(4)}</span></div>
+    <div class="m-item"><span class="ml">MAE</span><span class="mv">${(m.sing_mae||0).toFixed(4)}</span></div>
+    <div class="m-item"><span class="ml">GT Pos</span><span class="mv">${m.sing_gt_pos}</span></div>`;
+}
+
+function updateInfoOverlay() {
+  if (!currentGraph) return;
+  document.getElementById('info-overlay').textContent =
+    `Graph ${currentGraph.idx} | N:${currentGraph.n_nodes} E:${currentGraph.n_edges} | View:${contentMode} | Model:${MODEL_KEY||'none'}`;
+}
+
+// ==================== 加载状态 ====================
+function showLoading(msg) {
+  const ol = document.getElementById('loading-overlay');
+  ol.style.display = 'flex';
+  ol.querySelector('.msg').textContent = msg;
+}
+function hideLoading() {
+  document.getElementById('loading-overlay').style.display = 'none';
+}
+function drawLoading(msg) {
+  resizeAll();
+  ctxGT.fillStyle = '#58a6ff'; ctxGT.font = '18px sans-serif'; ctxGT.textAlign = 'center';
+  ctxGT.fillText(msg, cGT.width / 2, cGT.height / 2);
+  ctxGT.textAlign = 'start';
+}
+
+window.addEventListener('resize', () => { resizeAll(); draw(); });
+
+// Keyboard shortcuts
+window.addEventListener('keydown', e => {
+  switch (e.key) {
+    case '1': setContent('sing'); break;
+    case '2': setContent('m1'); break;
+    case '3': setContent('m2'); break;
+    case '4': setContent('stress'); break;
+    case 'ArrowLeft': if (currentIdx > 0) selectGraph(GRAPHS.findIndex(g => g.idx === currentIdx) > 0 ? GRAPHS[GRAPHS.findIndex(g => g.idx === currentIdx) - 1].idx : currentIdx - 1); break;
+    case 'ArrowRight': {
+      const gi = GRAPHS.findIndex(g => g.idx === currentIdx);
+      if (gi >= 0 && gi < GRAPHS.length - 1) selectGraph(GRAPHS[gi + 1].idx);
+      break;
+    }
+    case 'g': setCompare('gt'); break;
+    case 'p': setCompare('pred'); break;
+    case 'd': setCompare('diff'); break;
+    case 'c': setCompare('compare'); break;
+  }
+});
+</script>
+</body>
+</html>

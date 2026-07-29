@@ -11,7 +11,7 @@
 
 import torch, torch.nn as nn, torch.nn.functional as F, torch.optim as optim
 from torch_geometric.loader import DataLoader
-import numpy as np, os, sys, random
+import numpy as np, os, sys, random, csv
 from datetime import datetime
 from tqdm import tqdm
 
@@ -75,14 +75,42 @@ def train_combined(data_path, epochs=300, lr_g=2e-4, lr_d=5e-5, batch_size=8,
                    lambda_recon=1.0, lambda_adv=0.5, lambda_r1=1.0,
                    label_smooth=0.9, d_noise=0.05, d_updates=1,
                    g_clip_norm=5.0, warmup_epochs=5,
-                   device='cuda', save_root='./trained_model/combined', seed=42):
+                   device='cuda', save_root='./trained_model/combined', seed=42,
+                   resume_dir=None):
     set_seed(seed)
     device = torch.device(device if torch.cuda.is_available() else 'cpu')
     l1 = nn.L1Loss()
 
-    label = 'combined_edge_aware_focal'
-    cur_time = datetime.now().strftime("%Y_%m_%d_%H%M")
-    save_dir = os.path.join(save_root, cur_time, label)
+    # ── Resume or fresh start ──
+    start_epoch = 0
+    best_edge, best_sing = 0.0, 0.0
+
+    if resume_dir is not None:
+        ckpt_files = sorted([f for f in os.listdir(resume_dir) if f.startswith('ckpt_') and f.endswith('.pth')])
+        if not ckpt_files:
+            print(f"[Resume] No checkpoint found in {resume_dir}, warm-start from best models")
+        else:
+            ckpt_path = os.path.join(resume_dir, ckpt_files[-1])
+            print(f"[Resume] Loading checkpoint: {ckpt_path}")
+            ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
+            start_epoch = ckpt['epoch']
+            best_edge = ckpt.get('best_edge', 0.0)
+            best_sing = ckpt.get('best_sing', 0.0)
+            print(f"[Resume] Resuming from epoch {start_epoch} (best_sing={best_sing:.4f}, best_edge={best_edge:.4f})")
+
+    if start_epoch >= epochs:
+        print(f"[Resume] Already completed {start_epoch}/{epochs} epochs. Exiting.")
+        return None, None, resume_dir, best_sing, best_edge
+
+    # ── Setup save directory ──
+    if resume_dir is not None:
+        save_dir = resume_dir
+        cur_time = os.path.basename(os.path.dirname(resume_dir))
+        label = os.path.basename(resume_dir)
+    else:
+        label = 'combined_edge_aware_focal'
+        cur_time = datetime.now().strftime("%Y_%m_%d_%H%M")
+        save_dir = os.path.join(save_root, cur_time, label)
     os.makedirs(save_dir, exist_ok=True)
     print(f"Experiment C: Edge-Aware D + Focal+Dice Loss")
     print(f"Save dir: {save_dir}")
@@ -116,28 +144,66 @@ def train_combined(data_path, epochs=300, lr_g=2e-4, lr_d=5e-5, batch_size=8,
     sg = optim.lr_scheduler.CosineAnnealingLR(opt_g, T_max=epochs - warmup_epochs, eta_min=lr_g * 0.01)
     sd = optim.lr_scheduler.CosineAnnealingLR(opt_d, T_max=epochs - warmup_epochs, eta_min=lr_d * 0.01)
 
+    # ── Load state if resuming ──
+    if resume_dir is not None:
+        ckpt_files = sorted([f for f in os.listdir(resume_dir) if f.startswith('ckpt_') and f.endswith('.pth')])
+        if ckpt_files:
+            ckpt = torch.load(os.path.join(resume_dir, ckpt_files[-1]), map_location=device, weights_only=False)
+            G.load_state_dict(ckpt['G'])
+            D.load_state_dict(ckpt['D'])
+            if 'opt_g' in ckpt: opt_g.load_state_dict(ckpt['opt_g'])
+            if 'opt_d' in ckpt: opt_d.load_state_dict(ckpt['opt_d'])
+            if 'sg' in ckpt: sg.load_state_dict(ckpt['sg'])
+            if 'sd' in ckpt: sd.load_state_dict(ckpt['sd'])
+        else:
+            # Warm-start from best models (no optimizer state)
+            best_sing_path = os.path.join(resume_dir, 'best_sing.pth')
+            best_edge_path = os.path.join(resume_dir, 'best_edge.pth')
+            if os.path.exists(best_sing_path):
+                ckpt = torch.load(best_sing_path, map_location=device, weights_only=False)
+                G.load_state_dict(ckpt['G'])
+                print(f"[Resume] Warm-started G from best_sing.pth")
+            if os.path.exists(best_edge_path):
+                ckpt = torch.load(best_edge_path, map_location=device, weights_only=False)
+                if 'D' in ckpt: D.load_state_dict(ckpt['D'])
+                print(f"[Resume] Warm-started D from best_edge.pth")
+
     log_path = os.path.join(save_dir, 'metrics.csv')
-    with open(log_path, 'w') as f:
-        f.write("epoch,d_loss,g_loss,g_recon,g_adv,gp_r1,"
-                "sing_auc,sing_dice,m1_auc,m1_dice,m2_auc,m2_dice,edge_auc,edge_dice,"
-                "l_sing_focal,l_sing_dice,l_psl1_focal,l_psl1_dice,l_psl2_focal,l_psl2_dice,"
-                "lr_g,lr_d\n")
+    if start_epoch == 0:
+        with open(log_path, 'w') as f:
+            f.write("epoch,d_loss,g_loss,g_recon,g_adv,gp_r1,"
+                    "sing_auc,sing_dice,m1_auc,m1_dice,m2_auc,m2_dice,edge_auc,edge_dice,"
+                    "l_sing_focal,l_sing_dice,l_psl1_focal,l_psl1_dice,l_psl2_focal,l_psl2_dice,"
+                    "lr_g,lr_d\n")
 
-    with open(os.path.join(save_dir, 'hyperparams.txt'), 'w') as f:
-        for k, v in dict(experiment='combined_edge_aware_focal', epochs=epochs,
-                         lr_g=lr_g, lr_d=lr_d, batch_size=batch_size,
-                         hidden_dim_g=hidden_dim_g, hidden_dim_d=hidden_dim_d,
-                         lambda_recon=lambda_recon, lambda_adv=lambda_adv, lambda_r1=lambda_r1,
-                         label_smooth=label_smooth, d_noise=d_noise, seed=seed,
-                         loss='MultiTaskStressLoss(Focal+Dice)',
-                         discriminator='EdgeAwareDiscriminatorGNN',
-                         w_sing=2.0, w_psl1=1.0, w_psl2=1.0,
-                         sing_gamma=4.0, sing_alpha=0.95,
-                         psl_gamma=1.0, psl_alpha=0.75).items():
-            f.write(f"{k}: {v}\n")
+    if start_epoch == 0:
+        with open(os.path.join(save_dir, 'hyperparams.txt'), 'w') as f:
+            for k, v in dict(experiment='combined_edge_aware_focal', epochs=epochs,
+                             lr_g=lr_g, lr_d=lr_d, batch_size=batch_size,
+                             hidden_dim_g=hidden_dim_g, hidden_dim_d=hidden_dim_d,
+                             lambda_recon=lambda_recon, lambda_adv=lambda_adv, lambda_r1=lambda_r1,
+                             label_smooth=label_smooth, d_noise=d_noise, seed=seed,
+                             loss='MultiTaskStressLoss(Focal+Dice)',
+                             discriminator='EdgeAwareDiscriminatorGNN',
+                             w_sing=2.0, w_psl1=1.0, w_psl2=1.0,
+                             sing_gamma=4.0, sing_alpha=0.95,
+                             psl_gamma=1.0, psl_alpha=0.75).items():
+                f.write(f"{k}: {v}\n")
+    else:
+        # Restore best metrics from existing CSV
+        if os.path.exists(log_path):
+            with open(log_path) as f:
+                reader = csv.DictReader(f)
+                for row in reader:
+                    sd_val = float(row['sing_dice'])
+                    ed_val = float(row['edge_dice'])
+                    if sd_val > best_sing:
+                        best_sing = sd_val
+                    if ed_val > best_edge:
+                        best_edge = ed_val
+            print(f"[Resume] Restored best metrics from CSV: best_sing={best_sing:.4f}, best_edge={best_edge:.4f}")
 
-    best_edge, best_sing = 0.0, 0.0
-    for epoch in range(epochs):
+    for epoch in range(start_epoch, epochs):
         G.train(); D.train()
         ls = {'d': 0, 'g': 0, 'recon': 0, 'adv': 0, 'r1': 0}
         sub_losses = {'sf': 0, 'sd': 0, 'p1f': 0, 'p1d': 0, 'p2f': 0, 'p2d': 0}
@@ -212,9 +278,14 @@ def train_combined(data_path, epochs=300, lr_g=2e-4, lr_d=5e-5, batch_size=8,
             best_sing = avg['sing_dice']
             torch.save({'G': G.state_dict()},
                        os.path.join(save_dir, 'best_sing.pth'))
-        if (epoch + 1) % 100 == 0:
-            torch.save({'G': G.state_dict(), 'D': D.state_dict()},
-                       os.path.join(save_dir, f'ckpt_{epoch+1}.pth'))
+        if (epoch + 1) % 50 == 0 or (epoch + 1) == epochs:
+            torch.save({
+                'epoch': epoch + 1,
+                'G': G.state_dict(), 'D': D.state_dict(),
+                'opt_g': opt_g.state_dict(), 'opt_d': opt_d.state_dict(),
+                'sg': sg.state_dict(), 'sd': sd.state_dict(),
+                'best_sing': best_sing, 'best_edge': best_edge,
+            }, os.path.join(save_dir, f'ckpt_{epoch+1}.pth'))
 
         print(f"[Combined] E{epoch+1}: D={ls['d']/nb:.3f} G={ls['g']/nb:.3f} "
               f"recon={ls['recon']/nb:.3f} adv={ls['adv']/nb:.3f} | "
@@ -232,6 +303,8 @@ if __name__ == '__main__':
     parser.add_argument('--batch_size', type=int, default=1)
     parser.add_argument('--epochs', type=int, default=300)
     parser.add_argument('--seed', type=int, default=42)
+    parser.add_argument('--resume', type=str, default=None,
+                        help='Path to checkpoint directory to resume from')
     args = parser.parse_args()
 
     DATA = "datasets/03_graph/merged_25cases_continuous_augmented_x7.pt"
@@ -242,4 +315,4 @@ if __name__ == '__main__':
     print(f"Experiment C: Combined (Edge-Aware D + Focal+Dice) | BS={args.batch_size}")
     print("=" * 60)
     train_combined(DATA, epochs=args.epochs, batch_size=args.batch_size,
-                   device=DEV, seed=args.seed)
+                   device=DEV, seed=args.seed, resume_dir=args.resume)

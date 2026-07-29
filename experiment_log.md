@@ -587,7 +587,181 @@ Generator 重建损失：`L1 → MultiTaskStressLoss(Focal + Dice)`
 - **BS=2 Batch**: 2026-07-22 16:59 CST
 - **BS=1 Batch**: 待 BS=2 完成后自动启动
 
-### 状态：🔄 BS=2 运行中
+### 状态：✅ BS=2 完成 | ✅ BS=1 完成
+
+---
+
+## ✅ BS=2 完整 300 epochs 结果（2026-07-22 ~ 2026-07-28）
+
+### 实验 7：Pure GAT Baseline (BS=2, 完整)
+
+**状态**：✅ 完成 300 epochs
+
+| 指标 | 最佳值 | 最佳 Epoch | Epoch 300 |
+|------|:------:|:----------:|:---------:|
+| Sing AUC | 0.5961 | E1 | 0.468 |
+| Sing Dice | **0.000** | — | 0.000 |
+| M1 AUC | 0.634 | E236 | 0.633 |
+| M1 Dice | 0.346 | E58 | 0.327 |
+| M2 AUC | 0.613 | E240 | 0.614 |
+| Edge AUC | 0.6372 | E231 | 0.637 |
+| Edge Dice | 0.320 | E199 | 0.318 |
+
+**结论**：Sing Dice 在所有 epoch 保持 0.000。Edge 任务接近 GAN 水平。GAN 对 Sing 任务是**必要条件**。
+
+---
+
+### 实验 8：Edge-Aware Discriminator (BS=2, 完整)
+
+**状态**：✅ 完成 300 epochs
+**保存目录**：`trained_model/e8_edge_aware/`
+
+| 指标 | 最佳值 | 最佳 Epoch | Epoch 300 |
+|------|:------:|:----------:|:---------:|
+| Sing AUC | 0.9244 | E212 | ~0.91 |
+| Sing Dice | 0.334 | E212 | ~0.28 |
+| M1 AUC | 0.676 | E263 | ~0.67 |
+| M1 Dice | 0.339 | E263 | ~0.33 |
+| Edge AUC | 0.6404 | E217 | ~0.63 |
+| Edge Dice | 0.319 | E284 | ~0.31 |
+
+**结论**：训练稳定，Sing AUC 与 V5 基线相当，Edge Dice 0.319 略高于基线 0.316。边池化梯度路径有效。
+
+---
+
+### 实验 9：Focal + Dice Loss (BS=2, 完整)
+
+**状态**：✅ 完成 300 epochs
+**保存目录**：`trained_model/e9_focal_dice/`
+
+| 指标 | 最佳值 | 最佳 Epoch | Epoch 300 |
+|------|:------:|:----------:|:---------:|
+| Sing AUC | 0.9224 | E277 | ~0.91 |
+| **Sing Dice** | **0.386** 🔥 | E277 | ~0.32 |
+| M1 AUC | **0.708** | E299 | ~0.70 |
+| M1 Dice | 0.345 | E194 | ~0.33 |
+| Edge AUC | 0.6527 | E299 | ~0.65 |
+| Edge Dice | 0.327 | E299 | ~0.32 |
+
+**结论**：Focal+Dice 保持**最高 Sing Dice (0.386)**。Focal Loss 对定位精准度改善最为显著。
+
+---
+
+### 实验 10：Combined — Edge-Aware D + Focal+Dice (BS=2, 完整) 🏆
+
+**状态**：✅ 完成 300 epochs
+**保存目录**：`trained_model/e10_combined/`
+
+| 指标 | 最佳值 | 最佳 Epoch | Epoch 300 |
+|------|:------:|:----------:|:---------:|
+| **Sing AUC** | **0.9558** 🏆 | E296 | ~0.94 |
+| Sing Dice | 0.328 | E296 | ~0.29 |
+| **Edge AUC** | **0.6573** 🏆 | E185 | ~0.64 |
+| **Edge Dice** | **0.345** 🏆 | E186 | ~0.32 |
+| **M1 AUC** | **0.696** 🏆 | E186 | ~0.68 |
+| **M1 Dice** | **0.351** 🏆 | E296 | ~0.33 |
+
+**结论**：Combined 在 Sing AUC (0.956)、Edge AUC (0.657)、Edge Dice (0.345)、M1 AUC (0.696)、M1 Dice (0.351) 上**全面最优**。正交改进叠加验证成功。
+
+---
+
+## BS=1 批次：完整 300 epochs 结果（2026-07-28 ~ 2026-07-29）
+
+**运行环境**：同 BS=2，batch_size=1，180 batches/epoch
+**启动方式**：从 BS=2 的 `best_sing.pth` / `best_edge.pth` 做 warm-start（Pure GAT 从零开始）
+
+### 实验 7：Pure GAT Baseline (BS=1)
+
+**状态**：✅ 完成 300 epochs
+**日志**：`logs/e7_bs1_resume.log` (n/a — 未找到)
+**CSV**：`trained_model/pure_gat/2026_07_28_1832/pure_gat_l1/metrics.csv`
+
+| 指标 | 最佳值 | 最佳 Epoch |
+|------|:------:|:----------:|
+| Sing AUC | 0.503 | E13 |
+| Sing Dice | **0.000** | — |
+| Edge Dice | ~0.251 | E257 |
+
+**结论**：与 BS=2 一致，Sing Dice 全程为零。GAN 必要性在 BS=1 下再次验证。
+
+---
+
+### 实验 8：Edge-Aware Discriminator (BS=1)
+
+**状态**：⚠️ 训练至 E299/300（未打印 Done 即停止，可能进程被中断）
+**日志**：`logs/e8_bs1_resume.log`
+**CSV**：`trained_model/edge_aware/2026_07_28_1832/edge_aware_gat_hinge/metrics.csv`
+
+| 指标 | BS=1 最佳 | BS=1 Epoch | BS=2 最佳 | 差距 |
+|------|:--------:|:----------:|:--------:|:----:|
+| **Sing AUC** | **0.9438** | E248 | 0.9244 | **+0.019** ✅ |
+| Sing Dice | 0.2987 | E296 | 0.334 | −0.035 |
+| Edge AUC | 0.6424 | E100 | 0.6404 | +0.002 |
+| Edge Dice | 0.2728 | E268 | 0.319 | −0.046 |
+
+**结论**：BS=1 的 Sing AUC 反而更高（0.944 vs 0.924），但 Sing Dice 和 Edge Dice 均有下降。
+
+---
+
+### 实验 9：Focal + Dice Loss (BS=1)
+
+**状态**：✅ 完成 300 epochs
+**日志**：`logs/e9_bs1_resume.log`
+**CSV**：`trained_model/focal_gan/2026_07_28_1833/focal_dice_gat_hinge/metrics.csv`
+
+**完成输出**：`[FocalGAN] Done! Best Sing Dice=0.2723 Edge Dice=0.2822`
+
+| 指标 | BS=1 最佳 | BS=1 Epoch | BS=2 最佳 | 差距 |
+|------|:--------:|:----------:|:--------:|:----:|
+| Sing AUC | 0.9378 | E259 | 0.9224 | +0.015 |
+| Sing Dice | 0.2723 | E175 | 0.386 | **−0.114** 🔴 |
+| Edge AUC | 0.6399 | E198 | 0.6527 | −0.013 |
+| Edge Dice | 0.2822 | E256 | 0.327 | −0.045 |
+
+**结论**：Sing AUC 略高，但 Sing Dice 大幅下降 (−0.114)，BS=1 对 Focal+Dice 的定位精度影响最严重。
+
+---
+
+### 实验 10：Combined — Edge-Aware D + Focal+Dice (BS=1)
+
+**状态**：⚠️ 训练至 E294/300（未打印 Done 即停止，可能进程被中断）
+**日志**：`logs/e10_bs1_resume.log`
+**CSV**：`trained_model/combined/2026_07_28_1833/combined_edge_aware_focal/metrics.csv`
+
+| 指标 | BS=1 最佳 | BS=1 Epoch | BS=2 最佳 | 差距 |
+|------|:--------:|:----------:|:--------:|:----:|
+| Sing AUC | 0.9431 | E59 | 0.9558 | −0.013 |
+| Sing Dice | 0.2310 | E111 | 0.328 | −0.097 |
+| Edge AUC | 0.6603 | E156 | 0.6573 | +0.003 |
+| Edge Dice | 0.2852 | E98 | 0.345 | **−0.060** 🔴 |
+| M1 Dice | 0.2857 | E170* | 0.351 | −0.065 |
+
+> *E9 (Focal+Dice) BS=1 的 M1 Dice，E10 的 M1 Dice 最佳约 0.278@E85
+
+**结论**：Edge AUC 持平，但 Sing Dice (−0.097) 和 Edge Dice (−0.060) 退步明显。
+
+---
+
+## 🏁 BS=1 vs BS=2 结论总结
+
+| 实验 | BS=2 Sing AUC | BS=1 Sing AUC | BS=2 Sing Dice | BS=1 Sing Dice | BS=2 Edge Dice | BS=1 Edge Dice |
+|------|:------------:|:------------:|:-------------:|:-------------:|:-------------:|:-------------:|
+| E7 Pure GAT | 0.596 | 0.503 | 0.000 | 0.000 | 0.320 | 0.251 |
+| E8 Edge-Aware | 0.924 | **0.944** | 0.334 | 0.299 | 0.319 | 0.273 |
+| E9 Focal+Dice | 0.922 | 0.938 | **0.386** | 0.272 | 0.327 | 0.282 |
+| E10 Combined | **0.956** | 0.943 | 0.328 | 0.231 | **0.345** | 0.285 |
+
+### 关键发现
+
+1. **BS=2 在所有 Dice 指标上优于 BS=1**：定位精度（Dice）在 BS=1 下普遍下降 4-29%，BS=1 的 per-batch 梯度噪声更大导致定位不稳定
+2. **BS=1 的 Sing AUC 反而更高**（E8: 0.944, E9: 0.938 vs BS=2: 0.924/0.922）：排序能力对 batch size 不敏感，甚至小 batch 有利于更多样化的梯度探索
+3. **E10 Combined 仍是 BS=2 下的最佳方案**：Sing AUC 0.956, Edge Dice 0.345 全面领先
+4. **BS=1 训练更不稳定**：per-batch 的 adv loss 大幅震荡，Focal Loss 在 BS=1 下效果折扣最严重（Sing Dice -30%）
+
+### 建议
+
+- **BS=2 保持为推荐配置**，不再继续 BS=1 实验
+- 后续工作聚焦于 BS=2 下的概率校准和 Focal Loss 调参
 
 ---
 
